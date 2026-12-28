@@ -12,6 +12,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var actionError: String?
     @Published var previewID: String?
     @Published var showsAll = false
+    @Published var showsConnection = false
 
     var onLayoutChange: (() -> Void)?
     var onStatusChange: (() -> Void)?
@@ -25,8 +26,9 @@ final class WorkspaceStore: ObservableObject {
     private var closeWork: DispatchWorkItem?
     private var listWork: DispatchWorkItem?
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, initialWorkspaces: [Workspace] = []) {
         self.preferences = preferences
+        self.workspaces = initialWorkspaces
         pins = preferences.stringArray(forKey: "pinnedWorkspaces") ?? []
         hidden = Set(preferences.stringArray(forKey: "hiddenWorkspaces") ?? [])
     }
@@ -147,6 +149,7 @@ final class WorkspaceStore: ObservableObject {
         listWork?.cancel()
         previewID = nil
         showsAll = false
+        showsConnection = false
     }
 
     private func scheduleClose() {
