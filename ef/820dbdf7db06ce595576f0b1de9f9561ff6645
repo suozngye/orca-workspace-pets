@@ -1,0 +1,26 @@
+Sources/CompanionViews.swift
+  h_2a38dcf9ed4b9a 29-67,70-84,88,90,116-121,123-124,127,135,141-142,146,149,157,164,169,171-179,246,391-392,394-398,401-402,404-405,412,424-428
+Sources/PanelBehavior.swift
+  h_2a38dcf9ed4b9a 1-145
+Sources/WorkspaceStore.swift
+  h_2a38dcf9ed4b9a 15,29,31,152
+Sources/main.swift
+  h_2a38dcf9ed4b9a 7-10,13-26,34,39-41,59-64,90-107,111-122,134-140,142-143,149-165,203-210,289,293
+Tests/main.swift
+  h_2a38dcf9ed4b9a 4,107,109,165-377
+scripts/build.sh
+  h_2a38dcf9ed4b9a 16-18
+scripts/test.sh
+  h_2a38dcf9ed4b9a 10-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ef820dbdf7db06ce595576f0b1de9f9561ff6645",
+  "prompts": {},
+  "humans": {
+    "h_2a38dcf9ed4b9a": {
+      "author": "suozngye <205265179+suozngye@users.noreply.github.com>"
+    }
+  }
+}
