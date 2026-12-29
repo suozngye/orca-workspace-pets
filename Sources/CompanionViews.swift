@@ -26,16 +26,68 @@ extension AgentPhase {
     }
 }
 
+private struct DragRegionsPreferenceKey: PreferenceKey {
+    struct Regions: Equatable {
+        var pillFrame: CGRect = .zero
+        var interactiveFrames: [CGRect] = []
+    }
+
+    static var defaultValue = Regions()
+
+    static func reduce(value: inout Regions, nextValue: () -> Regions) {
+        let next = nextValue()
+        if !next.pillFrame.isEmpty { value.pillFrame = next.pillFrame }
+        value.interactiveFrames.append(contentsOf: next.interactiveFrames)
+    }
+}
+
+private extension View {
+    func trackPillArea() -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: DragRegionsPreferenceKey.self,
+                    value: .init(pillFrame: proxy.frame(in: .global), interactiveFrames: [])
+                )
+            }
+        )
+    }
+
+    func trackInteractiveArea() -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: DragRegionsPreferenceKey.self,
+                    value: .init(pillFrame: .zero, interactiveFrames: [proxy.frame(in: .global)])
+                )
+            }
+        )
+    }
+}
+
 struct CompanionBar: View {
     @ObservedObject var store: WorkspaceStore
-    let dragFinished: () -> Void
-    @State private var showsConnection = false
+    let dragStarted: () -> Void
+    let dragFinished: (_ moved: Bool) -> Void
+    let dragRegionsChanged: (PanelDragHitTester) -> Void
+
+    init(
+        store: WorkspaceStore,
+        dragStarted: @escaping () -> Void = {},
+        dragFinished: @escaping (_ moved: Bool) -> Void,
+        dragRegionsChanged: @escaping (PanelDragHitTester) -> Void = { _ in }
+    ) {
+        self.store = store
+        self.dragStarted = dragStarted
+        self.dragFinished = dragFinished
+        self.dragRegionsChanged = dragRegionsChanged
+    }
 
     var body: some View {
         HStack(spacing: 4) {
-            DragHandle(finished: dragFinished)
+            DragHandle(started: dragStarted, finished: dragFinished)
                 .frame(width: 20, height: 60)
-                .help("拖动移动，靠近屏幕边缘可吸附")
+                .help("拖动此处或面板空白区域移动，靠近屏幕边缘可吸附")
 
             if store.workspaces.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -61,14 +113,18 @@ struct CompanionBar: View {
                 Button {
                     store.toggleList()
                 } label: {
-                    if store.overflowCount > 0 {
-                        Text("+\(store.overflowCount)").font(.system(size: 11, weight: .semibold))
-                    } else {
-                        Image(systemName: "square.grid.2x2").font(.system(size: 12))
+                    Group {
+                        if store.overflowCount > 0 {
+                            Text("+\(store.overflowCount)").font(.system(size: 11, weight: .semibold))
+                        } else {
+                            Image(systemName: "square.grid.2x2").font(.system(size: 12))
+                        }
                     }
+                    .frame(width: 32, height: 25)
+                    .contentShape(Rectangle())
                 }
-                .frame(width: 32, height: 25)
                 .buttonStyle(.plain)
+                .trackInteractiveArea()
                 .accessibilityLabel("全部工作区")
                 .help("查看全部工作区，选择固定或隐藏")
                 .popover(isPresented: $store.showsAll, arrowEdge: .top) {
@@ -76,19 +132,21 @@ struct CompanionBar: View {
                 }
 
                 Button {
-                    if store.connectionError != nil { showsConnection.toggle() }
+                    if store.connectionError != nil { store.showsConnection.toggle() }
                     else { store.refresh() }
                 } label: {
                     Image(systemName: store.connectionError == nil ? "arrow.clockwise" : "wifi.exclamationmark")
                         .font(.system(size: 11))
                         .foregroundStyle(store.connectionError == nil ? Color.secondary : Color.orange)
+                        .frame(width: 32, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .frame(width: 32, height: 22)
                 .buttonStyle(.plain)
                 .disabled(store.isRefreshing)
+                .trackInteractiveArea()
                 .accessibilityLabel(store.connectionError == nil ? "刷新状态" : "连接状态")
                 .help(store.connectionError ?? "每 4 秒自动刷新，点击立即刷新")
-                .popover(isPresented: $showsConnection, arrowEdge: .top) {
+                .popover(isPresented: $store.showsConnection, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("连接状态").font(.headline)
                         Text(store.connectionError ?? "已连接 Orca").font(.system(size: 12))
@@ -96,18 +154,29 @@ struct CompanionBar: View {
                             Text("上次同步 \(date.formatted(date: .omitted, time: .standard))")
                                 .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
-                        Button("重新连接") { store.refresh(); showsConnection = false }
+                        Button("重新连接") { store.refresh(); store.showsConnection = false }
                     }
                     .padding(18).frame(width: 300)
                 }
             }
             .padding(.horizontal, 4)
         }
+        .frame(minHeight: 76)
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
         .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white.opacity(0.13), lineWidth: 1))
+        .trackPillArea()
         .padding(8)
+        .onPreferenceChange(DragRegionsPreferenceKey.self) { regions in
+            dragRegionsChanged(
+                PanelDragHitTester(
+                    pillFrame: regions.pillFrame,
+                    cornerRadius: 24,
+                    interactiveFrames: regions.interactiveFrames
+                )
+            )
+        }
         .preferredColorScheme(.dark)
         .alert("打开工作区", isPresented: Binding(
             get: { store.actionError != nil },
@@ -174,6 +243,7 @@ struct WorkspacePet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .trackInteractiveArea()
         .accessibilityLabel("\(workspace.name)，\(connected ? workspace.phase.title : "连接中断")")
         .accessibilityAction(named: Text("查看进展")) { store.showPreview(workspace) }
         .onHover { inside in
@@ -318,22 +388,28 @@ struct WorkspaceList: View {
 }
 
 struct DragHandle: NSViewRepresentable {
-    let finished: () -> Void
+    let started: () -> Void
+    let finished: (_ moved: Bool) -> Void
 
-    func makeNSView(context: Context) -> GripView { GripView(finished: finished) }
-    func updateNSView(_ view: GripView, context: Context) { view.finished = finished }
+    func makeNSView(context: Context) -> GripView { GripView(started: started, finished: finished) }
+    func updateNSView(_ view: GripView, context: Context) {
+        view.started = started
+        view.finished = finished
+    }
 
     final class GripView: NSView {
-        var finished: () -> Void
+        var started: () -> Void
+        var finished: (_ moved: Bool) -> Void
 
-        init(finished: @escaping () -> Void) {
+        init(started: @escaping () -> Void, finished: @escaping (_ moved: Bool) -> Void) {
+            self.started = started
             self.finished = finished
             super.init(frame: .zero)
             setAccessibilityElement(true)
             setAccessibilityLabel("拖动悬浮条")
         }
 
-        required init?(coder: NSCoder) { fatalError("Use init(finished:)") }
+        required init?(coder: NSCoder) { fatalError("Use init(started:finished:)") }
 
         override func draw(_ dirtyRect: NSRect) {
             NSColor.white.withAlphaComponent(0.3).setFill()
@@ -345,8 +421,11 @@ struct DragHandle: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            window?.performDrag(with: event)
-            finished()
+            guard let window else { return }
+            let startOrigin = window.frame.origin
+            started()
+            window.performDrag(with: event)
+            finished(window.frame.origin != startOrigin)
         }
     }
 }

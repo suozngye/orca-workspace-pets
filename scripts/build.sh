@@ -13,6 +13,9 @@ swiftc -swift-version 5 -target "$build_arch-apple-macosx13.0" -O -framework App
   -o "$app_dir/Contents/MacOS/OrcaWorkspacePets"
 
 cp "$project_dir/Resources/Info.plist" "$app_dir/Contents/Info.plist"
+if [[ -n "${BUNDLE_ID:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$app_dir/Contents/Info.plist"
+fi
 swift "$project_dir/scripts/make-icon.swift" "$project_dir/build/AppIcon.iconset" "$project_dir/Resources/whale.png"
 iconutil --convert icns "$project_dir/build/AppIcon.iconset" --output "$app_dir/Contents/Resources/AppIcon.icns"
 cp "$project_dir/LICENSE" "$project_dir/NOTICE.md" "$project_dir/Resources/LICENSE-Twemoji.txt" "$app_dir/Contents/Resources/"

@@ -4,8 +4,26 @@ import Combine
 import SwiftUI
 
 final class FloatingPanel: NSPanel {
+    var shouldStartBackgroundDrag: ((NSEvent) -> Bool)?
+    var onDragStart: (() -> Void)?
+    var onDragEnd: ((_ moved: Bool) -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown,
+           attachedSheet == nil,
+           !event.modifierFlags.contains(.control),
+           shouldStartBackgroundDrag?(event) == true {
+            let startOrigin = frame.origin
+            onDragStart?()
+            performDrag(with: event)
+            onDragEnd?(frame.origin != startOrigin)
+            return
+        }
+        super.sendEvent(event)
+    }
 }
 
 final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
@@ -13,10 +31,14 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
     private var panel: FloatingPanel!
     private var statusItem: NSStatusItem!
     private var screenObserver: NSObjectProtocol?
+    private var panelScreenObserver: NSObjectProtocol?
     private var previewPanel: FloatingPanel?
     private var previewSubscription: AnyCancellable?
     private var shortcut: GlobalShortcut?
     private var shortcutError: String?
+    private var dragHitTester = PanelDragHitTester()
+    private var isDraggingPanel = false
+    private var externalMoveClampWork: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,6 +56,12 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.keepPanelOnScreen() }
+        panelScreenObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.isDraggingPanel else { return }
+            self.keepPanelOnScreen()
+        }
         store.start()
         panel.orderFrontRegardless()
     }
@@ -59,10 +87,37 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
-        panel.contentView = NSHostingView(rootView: CompanionBar(store: store) { [weak self] in
-            self?.keepPanelOnScreen(snapping: true)
-        })
+        panel.shouldStartBackgroundDrag = { [weak self] event in
+            guard let self, let contentView = self.panel.contentView else { return false }
+            let localPoint = contentView.convert(event.locationInWindow, from: nil)
+            let viewPoint = PanelDragHitTester.viewPoint(
+                fromLocalPoint: localPoint,
+                bounds: contentView.bounds,
+                isFlipped: contentView.isFlipped
+            )
+            return self.dragHitTester.shouldStartWindowDrag(at: viewPoint)
+        }
+        panel.onDragStart = { [weak self] in self?.beginPanelDrag() }
+        panel.onDragEnd = { [weak self] moved in self?.finishPanelDrag(moved: moved) }
+        panel.contentView = NSHostingView(rootView: CompanionBar(
+            store: store,
+            dragStarted: { [weak self] in self?.beginPanelDrag() },
+            dragFinished: { [weak self] moved in self?.finishPanelDrag(moved: moved) },
+            dragRegionsChanged: { [weak self] tester in self?.dragHitTester = tester }
+        ))
         keepPanelOnScreen()
+    }
+
+    private func beginPanelDrag() {
+        externalMoveClampWork?.cancel()
+        isDraggingPanel = true
+        store.dismissTransientUI()
+    }
+
+    private func finishPanelDrag(moved: Bool) {
+        isDraggingPanel = false
+        keepPanelOnScreen(snapping: moved)
+        positionPreview()
     }
 
     private func resizePanel() {
@@ -76,29 +131,38 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
 
     private func keepPanelOnScreen(snapping: Bool = false) {
         guard let panel else { return }
-        let frame = panel.frame
-        let screen = NSScreen.screens.max {
-            let left = $0.visibleFrame.intersection(frame)
-            let right = $1.visibleFrame.intersection(frame)
-            return left.width * left.height < right.width * right.height
-        } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame.insetBy(dx: 8, dy: 8) else { return }
-        var origin = NSPoint(
-            x: min(max(frame.minX, visible.minX), visible.maxX - frame.width),
-            y: min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+        externalMoveClampWork?.cancel()
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let origin = PanelPlacement.clampedOrigin(
+            for: panel.frame,
+            in: screens,
+            fallback: NSScreen.main?.visibleFrame,
+            snapping: snapping
         )
-        if snapping {
-            if origin.x - visible.minX < 28 { origin.x = visible.minX }
-            if visible.maxX - origin.x - frame.width < 28 { origin.x = visible.maxX - frame.width }
-            if origin.y - visible.minY < 28 { origin.y = visible.minY }
-            if visible.maxY - origin.y - frame.height < 28 { origin.y = visible.maxY - frame.height }
+        if panel.frame.origin != origin {
+            panel.setFrameOrigin(origin)
         }
-        panel.setFrameOrigin(origin)
         UserDefaults.standard.set(NSStringFromPoint(origin), forKey: "panelOrigin")
     }
 
     func windowDidMove(_ notification: Notification) {
-        UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: "panelOrigin")
+        guard let panel, !isDraggingPanel else { return }
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let clamped = PanelPlacement.clampedOrigin(
+            for: panel.frame,
+            in: screens,
+            fallback: NSScreen.main?.visibleFrame,
+            snapping: false
+        )
+        UserDefaults.standard.set(NSStringFromPoint(clamped), forKey: "panelOrigin")
+        guard panel.frame.origin != clamped else { return }
+        externalMoveClampWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isDraggingPanel, NSEvent.pressedMouseButtons == 0 else { return }
+            self.keepPanelOnScreen(snapping: false)
+        }
+        externalMoveClampWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
 
     private func updatePreview(_ id: String?) {
@@ -136,13 +200,14 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
         let height = previewPanel.contentView?.fittingSize.height ?? 340
         let size = NSSize(width: 342, height: min(max(height, 190), 450))
         let index = store.visible.firstIndex(where: { $0.id == id }) ?? 0
-        let anchorX = panel.frame.minX + 80 + CGFloat(index) * 68
-        let screen = NSScreen.screens.first { $0.visibleFrame.contains(panel.frame.origin) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame.insetBy(dx: 8, dy: 8) else { return }
-        let x = min(max(anchorX - size.width / 2, visible.minX), visible.maxX - size.width)
-        let above = panel.frame.maxY + 6
-        let y = above + size.height <= visible.maxY ? above : panel.frame.minY - size.height - 6
-        previewPanel.setFrame(NSRect(x: x, y: max(visible.minY, y), width: size.width, height: size.height), display: true)
+        guard let frame = PanelPlacement.previewFrame(
+            panelFrame: panel.frame,
+            anchorOffsetX: 80 + CGFloat(index) * 68,
+            previewSize: size,
+            in: NSScreen.screens.map(\.visibleFrame),
+            fallback: NSScreen.main?.visibleFrame
+        ) else { return }
+        previewPanel.setFrame(frame, display: true)
     }
 
     private func createStatusItem() {
@@ -221,9 +286,11 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWin
     @objc private func quit() { NSApp.terminate(nil) }
 
     func applicationWillTerminate(_ notification: Notification) {
+        externalMoveClampWork?.cancel()
         shortcut?.stop()
         store.stop()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let panelScreenObserver { NotificationCenter.default.removeObserver(panelScreenObserver) }
     }
 }
 
